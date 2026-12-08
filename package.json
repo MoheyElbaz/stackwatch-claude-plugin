@@ -1,6 +1,6 @@
 {
   "name": "stackwatch",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Security alerts for the tech your projects actually run on, as a Claude Code plugin (MCP server, skill, commands and a session-start check).",
   "license": "GPL-3.0-or-later",
   "author": "Mohey Elbaz",
@@ -10,7 +10,7 @@
     "stackwatch": "plugin/dist/stackwatch.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/notices.mjs && rm plugin/dist/meta.json",

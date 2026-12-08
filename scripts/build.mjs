@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Bundles src/cli.ts into plugin/dist, committed so installs need no build.
 //
-// The plugin directory reads each file only up to 256 KiB, so the bundle is split: stackwatch.mjs
-// holds the CLI and the session hook and loads the MCP server, zod and ajv from chunks/ only when
-// the MCP server starts. Every file is checked against MAX_FILE. Two unused parts of dependencies
-// are left out (see scripts/shims): zod's non-English messages and is-unsafe's non-XML pattern lists.
+// The bundle is not minified, so the plugin directory's security scan can read all of it. The directory
+// reads each file only up to 256 KiB, so the bundle is split: stackwatch.mjs holds the CLI and the
+// session hook and loads the MCP server and zod from chunks/ only when the MCP server starts. Every
+// file is checked against MAX_FILE. Three unused parts of dependencies are left out (see
+// scripts/shims): zod's non-English messages, is-unsafe's non-XML pattern lists, and the MCP SDK's
+// ajv validator, which only checks elicitation answers.
 import { build } from 'esbuild';
 import { rmSync, writeFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
@@ -20,7 +22,7 @@ const banner = [
 
 // Entry points that only re-export a package. With splitting on, the modules each one reaches go
 // to a chunk of their own instead of one large MCP chunk.
-const vendor = { 'chunks/zod-v4': 'zod/v4', 'chunks/zod-v3': 'zod/v3', 'chunks/ajv': 'ajv' };
+const vendor = { 'chunks/zod-v4': 'zod/v4', 'chunks/zod-v4-core': 'zod/v4/core', 'chunks/zod-v4-core-schemas': './node_modules/zod/v4/core/schemas.js', 'chunks/zod-v3': 'zod/v3' };
 
 const plugins = [{
   name: 'stackwatch',
@@ -28,6 +30,7 @@ const plugins = [{
     b.onResolve({ filter: /^vendor:/ }, (a) => ({ path: a.path.slice('vendor:'.length), namespace: 'vendor' }));
     b.onLoad({ filter: /.*/, namespace: 'vendor' }, (a) => ({ contents: `export * from ${JSON.stringify(a.path)};`, resolveDir: process.cwd(), loader: 'js' }));
     b.onResolve({ filter: /^is-unsafe$/ }, () => ({ path: resolve('scripts/shims/is-unsafe.mjs') }));
+    b.onResolve({ filter: /\/validation\/ajv-provider\.js$/ }, (a) => (a.importer.includes(`${sep}@modelcontextprotocol${sep}sdk${sep}`) ? { path: resolve('scripts/shims/ajv-provider.mjs') } : undefined));
     b.onResolve({ filter: /^\.\.\/locales\/index\.js$/ }, (a) => (a.importer.includes(`${sep}node_modules${sep}zod${sep}v4${sep}`) ? { path: resolve('scripts/shims/zod-locales.mjs') } : undefined));
   },
 }];
@@ -39,11 +42,11 @@ const result = await build({
   splitting: true,
   format: 'esm',
   platform: 'node',
-  target: 'node20',
+  target: 'node22',
   outdir: OUT,
   outExtension: { '.js': '.mjs' },
   chunkNames: 'chunks/[name]-[hash]',
-  minify: true,
+  minify: false,
   legalComments: 'none',
   banner: { js: banner },
   metafile: true,
@@ -51,6 +54,7 @@ const result = await build({
   logLevel: 'warning',
 });
 
+writeFileSync(`${OUT}/meta.json`, JSON.stringify(result.metafile));
 const outputs = Object.entries(result.metafile.outputs).sort((a, b) => b[1].bytes - a[1].bytes);
 for (const [file, { bytes }] of outputs) console.log(`${(bytes / 1024).toFixed(1).padStart(7)} KiB  ${file}`);
 const tooBig = outputs.filter(([, o]) => o.bytes > MAX_FILE);
@@ -58,4 +62,3 @@ if (tooBig.length) {
   console.error(`over ${MAX_FILE / 1024} KiB: ${tooBig.map(([f]) => f).join(', ')}. Add an entry to vendor in scripts/build.mjs.`);
   process.exit(1);
 }
-writeFileSync(`${OUT}/meta.json`, JSON.stringify(result.metafile));

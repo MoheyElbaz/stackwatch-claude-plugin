@@ -7,7 +7,7 @@ import {
 } from './ops.ts';
 import { LEVELS, type Level } from './types.ts';
 
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
 
 const HELP = `stackwatch ${VERSION}: security news and alerts for the tech your projects run on
 

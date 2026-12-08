@@ -22,7 +22,7 @@ stackwatch: 12 unread security alerts (3 things to fix). CRITICAL: shop · php 8
 
 ## Install
 
-You need [Claude Code](https://claude.com/claude-code) and Node.js 20 or newer (`node -v`). The
+You need [Claude Code](https://claude.com/claude-code) and Node.js 22 or newer (`node -v`). The
 server check also needs an `ssh` client and a key that can log in to the server.
 
 **1. Add the plugin**, in Claude Code:
@@ -145,10 +145,8 @@ sw update                                   # after upgrades: re-scan files and 
 sw sources                                  # what is read, item counts, failures
 ```
 
-NVD allows a handful of requests without a key. For a faster first check, give the plugin a free
-[NVD API key](https://nvd.nist.gov/developers/request-an-api-key) when Claude Code asks on install,
-or later with `/plugin configure stackwatch`. Claude Code keeps it in secure storage and the plugin
-sends it only to NVD. The CLI outside Claude Code reads it from `CLAUDE_PLUGIN_OPTION_NVD_API_KEY`.
+stackwatch uses NVD without an API key. NVD then allows 5 requests per 30 seconds, so the first check
+of a server's runtimes takes a little while; after that, NVD's answers come from the cache.
 
 ## Privacy
 
@@ -157,7 +155,7 @@ commit it.
 
 What leaves your machine:
 - package names and versions, sent to OSV;
-- runtime names and versions, sent to NVD (with your NVD API key, if you gave one);
+- runtime names and versions, sent to NVD;
 - runtime names, sent to endoflife.date.
 
 Feeds are only downloaded. The server check runs over your own SSH connection to your own server.
