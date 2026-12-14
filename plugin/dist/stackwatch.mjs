@@ -27,7 +27,7 @@ import {
   sourcesReport,
   updateData,
   updateProjects
-} from "./chunks/chunk-A45D32FP.mjs";
+} from "./chunks/chunk-IQC7JWGH.mjs";
 import "./chunks/chunk-2T433DRY.mjs";
 
 // src/cli.ts
@@ -206,7 +206,7 @@ ${everyHour}`;
 }
 
 // src/cli.ts
-var VERSION = "0.1.2";
+var VERSION = "0.1.3";
 var HELP = `stackwatch ${VERSION}: security news and alerts for the tech your projects run on
 
   alerts [project] [--read]               unread critical/high alerts (--read: also read but still open)
@@ -325,7 +325,7 @@ async function main(argv) {
       process.exit(0);
     }
     case "mcp": {
-      const { startMcpServer } = await import("./chunks/mcp-WFZKF7LP.mjs");
+      const { startMcpServer } = await import("./chunks/mcp-XHUKYS5O.mjs");
       await startMcpServer(VERSION);
       return -1;
     }

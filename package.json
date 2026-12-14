@@ -1,6 +1,6 @@
 {
   "name": "stackwatch",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Security alerts for the tech your projects actually run on, as a Claude Code plugin (MCP server, skill, commands and a session-start check).",
   "license": "GPL-3.0-or-later",
   "author": "Mohey Elbaz",
@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
-    "fast-xml-parser": "5.11.2",
+    "fast-xml-parser": "^5.12.1",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },

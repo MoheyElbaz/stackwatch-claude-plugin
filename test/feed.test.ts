@@ -31,3 +31,16 @@ test('html is flattened whether escaped once, twice or not at all', () => {
   assert.equal(plain('<![CDATA[<p>a</p>]]>'), 'a');
   assert.equal(plain('&#x41;&#66;'), 'AB');
 });
+
+test('a feed with an unterminated tag in a body is rejected fast (GHSA-474x-hrwr-fgx4)', () => {
+  // fast-xml-parser <= 5.11 rescanned the rest of the input from every "<" in a stop node: 120 KB took seconds
+  const xml = '<rss><channel><item><description>' + '<a '.repeat(40_000);
+  const start = performance.now();
+  try {
+    parseFeed(xml);
+  } catch {
+    // a broken feed may throw; it must not hang
+  }
+  const ms = performance.now() - start;
+  assert.ok(ms < 500, `took ${Math.round(ms)} ms`);
+});
