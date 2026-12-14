@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { componentsOf } from './store.ts';
-import { branchOf, compareVersions } from './version.ts';
+import { compareVersions, lineOf } from './version.ts';
 import type { Kev } from './sources/kev.ts';
 import type { Component, Item, Level, Match, Registry, Source, Stack } from './types.ts';
 
@@ -26,6 +26,16 @@ const ECOSYSTEM_WORDS: Record<string, string> = { Packagist: '(?:composer|packag
 const PACKAGE_WORDS = '(?:package|library|module)s?';
 /** What a headline says about a product when it is the subject: "PHP RCE flaws", "flaw in OpenSSL". */
 const ISSUE_WORDS = '(?:flaws?|vulnerab\\w*|bugs?|rce|patch\\w*|updat\\w*|releas\\w*|exploit\\w*|zero-days?|0-days?|security|advisor\\w*|cve-\\d)';
+
+/**
+ * Whether the component's release lines are its major versions: semver packages, and products such
+ * as Node or PostgreSQL whose "line" is "major" in sources.json. Otherwise a line is major.minor.
+ */
+export function majorLines(component: Component, registry: Registry): boolean {
+  if (component.ecosystem === 'npm' || component.ecosystem === 'Packagist') return true;
+  const product = productOf(component, registry);
+  return !!product && registry.products[product]?.line === 'major';
+}
 
 export function productOf(component: Component, registry: Registry): string | undefined {
   if (component.product) return component.product;
@@ -99,8 +109,9 @@ export function classify(item: NewsFacts, source: Source, stacks: Stack[], regis
     for (const component of componentsOf(stack)) {
       const product = productOf(component, registry);
       if (!concerns(item.title, text, component, product, source, registry)) continue;
-      const branch = branchOf(component.version);
-      const inBranch = item.versions.filter((v) => branchOf(v) === branch);
+      const major = majorLines(component, registry);
+      const branch = lineOf(component.version, major);
+      const inBranch = item.versions.filter((v) => lineOf(v, major) === branch);
       // Only the release line is known ("8.3" from a Docker tag): whether it has the fix can't be told.
       const newer = component.exact === false ? [] : inBranch.filter((v) => compareVersions(v, component.version) > 0).sort(compareVersions);
       if (inBranch.length && !newer.length && component.exact !== false) continue;
@@ -112,6 +123,7 @@ export function classify(item: NewsFacts, source: Source, stacks: Stack[], regis
         version: component.version,
         ...(newer[0] ? { fixed: newer[0] } : {}),
         ...(component.dev ? { dev: true } : {}),
+        ...(major ? { major: true } : {}),
       });
     }
   }
@@ -126,7 +138,7 @@ export function classify(item: NewsFacts, source: Source, stacks: Stack[], regis
   if (source.official && SECURITY.test(item.title) && !item.versions.length && recent) {
     // An advance notice is answered by the release that follows it; that post carries the alert.
     const published = item.published ?? '';
-    const answered = peers.some((p) => p !== item && (p.published ?? '') >= published && p.versions.some((v) => matches.some((m) => branchOf(v) === branchOf(m.version))));
+    const answered = peers.some((p) => p !== item && (p.published ?? '') >= published && p.versions.some((v) => matches.some((m) => lineOf(v, !!m.major) === lineOf(m.version, !!m.major))));
     if (answered) return { level: 'low', exploited, confirmed: true, matches };
     return { level: SEVERE.test(item.title) ? 'critical' : 'high', exploited, confirmed: false, matches };
   }
@@ -141,6 +153,7 @@ export function extractFacts(title: string, text: string): Pick<Item, 'cves' | '
   const all = `${title} ${text}`;
   return {
     cves: [...new Set(all.match(/CVE-\d{4}-\d{4,}/g) ?? [])],
-    versions: [...new Set(all.match(/\b\d+\.\d+\.\d+\b/g) ?? [])].slice(0, 50),
+    // "Node.js v22.13.1": a leading "v" is part of how versions are written, not part of the number.
+    versions: [...new Set([...all.matchAll(/(?<![\w.])v?(\d+\.\d+\.\d+)\b/g)].map((m) => m[1]!))].slice(0, 50),
   };
 }

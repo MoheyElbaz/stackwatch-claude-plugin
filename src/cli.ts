@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { writeSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { sessionStartHook } from './hook.ts';
+import { VERSION } from './version.ts';
 import { notifications, notifyNew, setNotifyCommand } from './notify.ts';
 import {
   addComponent, alertsReport, describeProjects, initProject, markRead, markUnread, newsReport, refreshNow, removeComponent, setAlertLevel, sourcesReport, updateProjects,
 } from './ops.ts';
 import { LEVELS, type Level } from './types.ts';
 
-const VERSION = '0.1.3';
 
 const HELP = `stackwatch ${VERSION}: security news and alerts for the tech your projects run on
 
@@ -114,7 +115,8 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'hook': {
       const output = await sessionStartHook();
-      if (output) process.stdout.write(JSON.stringify(output));
+      // Written synchronously: process.exit() right after an async write to a pipe can cut it short.
+      if (output) writeSync(1, JSON.stringify(output));
       // A refresh that ran past the hook's budget must not hold the session open.
       process.exit(0);
     }

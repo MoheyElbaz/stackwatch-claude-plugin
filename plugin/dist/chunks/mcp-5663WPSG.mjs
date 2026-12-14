@@ -15,7 +15,7 @@ import {
   setAlertLevel,
   sourcesReport,
   updateProjects
-} from "./chunk-IQC7JWGH.mjs";
+} from "./chunk-LDHCURVY.mjs";
 import {
   ZodOptional,
   _enum,
@@ -5870,10 +5870,10 @@ async function startMcpServer(version) {
       project: external_exports.string(),
       name: external_exports.string().describe("e.g. php, mariadb, apache"),
       version: external_exports.string().describe("Exact version, e.g. 8.3.20"),
-      product: external_exports.string().optional(),
+      product: external_exports.string().describe("Required: what it is, so it can be checked (php, nodejs, mariadb, ...)"),
       note: external_exports.string().optional()
     }
-  }, ({ project, name, version: version2, product, note }) => run(() => addComponent(project, { name, version: version2, ...product ? { product } : {}, ...note ? { note } : {} })));
+  }, ({ project, name, version: version2, product, note }) => run(() => addComponent(project, { name, version: version2, product, ...note ? { note } : {} })));
   server.registerTool("stack_remove", {
     title: "Remove a runtime or server",
     description: "Remove a component that was added by hand.",

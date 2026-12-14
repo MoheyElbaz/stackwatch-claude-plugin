@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
-import { alertIssues, clean, type Issue } from './format.ts';
+import { alertIssues, clean, cleanUrl, type Issue } from './format.ts';
 import { home } from './paths.ts';
 import { refresh } from './refresh.ts';
 import { alertLevelFor, loadData, updateData } from './store.ts';
@@ -42,7 +42,7 @@ function headline(issue: Issue): string {
 
 function summary(issues: Issue[]): string {
   return issues
-    .map((i) => `${headline(i)}\n  ${clean(i.top.title)}\n  ${[...i.top.cves.slice(0, 3), i.top.url].join(' · ')}`)
+    .map((i) => `${headline(i)}\n  ${clean(i.top.title)}\n  ${[...i.top.cves.slice(0, 3).map((c) => clean(c, 40)), cleanUrl(i.top.url)].filter(Boolean).join(' · ')}`)
     .join('\n\n');
 }
 

@@ -76,6 +76,8 @@ export interface Product {
   endoflife?: string | false;
   /** NVD CPE vendor:product pairs ("apache:http_server"), to look up its CVEs by exact version. */
   cpe?: string[];
+  /** "major" when each major version is a release line with its own fixes (Node 22, PostgreSQL 16). */
+  line?: 'major';
 }
 
 export interface Registry {
@@ -93,6 +95,8 @@ export interface Match {
   dev?: boolean;
   /** Set when the component is an OS package ("AlmaLinux:9"): fixed by the OS's package manager. */
   os?: string;
+  /** The component's release lines are major versions (Node 22, semver packages). */
+  major?: boolean;
 }
 
 /** Everything stackwatch shows: news from a feed, or a finding from OSV / endoflife.date. */
@@ -130,6 +134,8 @@ export interface Data {
   stacks: Record<string, Stack>;
   items: Item[];
   lastRefresh?: string;
+  /** The last refresh that also asked the slow sources (NVD); a session's quick refresh doesn't. */
+  lastFullRefresh?: string;
   /** Sources that failed at the last refresh. */
   problems?: string[];
   settings?: {

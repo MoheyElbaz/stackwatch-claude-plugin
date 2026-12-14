@@ -4,12 +4,14 @@ import { createRequire as __cr } from 'node:module'; const require = __cr(import
 import {
   LEVELS,
   UNTRUSTED_NOTE,
+  VERSION,
   actionsOf,
   addComponent,
   alertIssues,
   alertLevelFor,
   alertsReport,
   clean,
+  cleanUrl,
   describeProjects,
   home,
   initProject,
@@ -27,10 +29,11 @@ import {
   sourcesReport,
   updateData,
   updateProjects
-} from "./chunks/chunk-IQC7JWGH.mjs";
+} from "./chunks/chunk-LDHCURVY.mjs";
 import "./chunks/chunk-2T433DRY.mjs";
 
 // src/cli.ts
+import { writeSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 // src/hook.ts
@@ -120,7 +123,7 @@ function headline(issue) {
 function summary(issues) {
   return issues.map((i) => `${headline(i)}
   ${clean(i.top.title)}
-  ${[...i.top.cves.slice(0, 3), i.top.url].join(" \xB7 ")}`).join("\n\n");
+  ${[...i.top.cves.slice(0, 3).map((c) => clean(c, 40)), cleanUrl(i.top.url)].filter(Boolean).join(" \xB7 ")}`).join("\n\n");
 }
 function desktop(message2) {
   if (platform() === "darwin") {
@@ -206,7 +209,6 @@ ${everyHour}`;
 }
 
 // src/cli.ts
-var VERSION = "0.1.3";
 var HELP = `stackwatch ${VERSION}: security news and alerts for the tech your projects run on
 
   alerts [project] [--read]               unread critical/high alerts (--read: also read but still open)
@@ -321,11 +323,11 @@ async function main(argv) {
     }
     case "hook": {
       const output = await sessionStartHook();
-      if (output) process.stdout.write(JSON.stringify(output));
+      if (output) writeSync(1, JSON.stringify(output));
       process.exit(0);
     }
     case "mcp": {
-      const { startMcpServer } = await import("./chunks/mcp-XHUKYS5O.mjs");
+      const { startMcpServer } = await import("./chunks/mcp-5663WPSG.mjs");
       await startMcpServer(VERSION);
       return -1;
     }

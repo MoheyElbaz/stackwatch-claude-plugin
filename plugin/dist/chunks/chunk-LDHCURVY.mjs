@@ -5,6 +5,52 @@ import { createRequire as __cr } from 'node:module'; const require = __cr(import
 // src/types.ts
 var LEVELS = ["critical", "high", "medium", "low", "info"];
 
+// src/version.ts
+var VERSION = "0.1.4";
+var PRE = /^[-.]?(alpha|beta|rc|pre|preview|dev)[.-]?(\d*)/i;
+var PRE_ORDER = ["dev", "alpha", "pre", "preview", "beta", "rc"];
+function compareVersions(a, b) {
+  const x = parse(a);
+  const y = parse(b);
+  const core = compareParts(x.core, y.core);
+  if (core) return core;
+  if (x.pre || y.pre) {
+    if (!x.pre) return 1;
+    if (!y.pre) return -1;
+    const tag = PRE_ORDER.indexOf(x.pre.tag) - PRE_ORDER.indexOf(y.pre.tag);
+    if (tag) return tag < 0 ? -1 : 1;
+    return Math.sign(x.pre.n - y.pre.n);
+  }
+  return compareParts(x.rest, y.rest);
+}
+function parse(version) {
+  const v = version.replace(/^v/, "");
+  const coreText = v.match(/^\d+(?:\.\d+)*/)?.[0] ?? "";
+  const tail = v.slice(coreText.length);
+  const core = coreText ? coreText.split(".").map(Number) : [];
+  const pre = tail.match(PRE);
+  if (pre) return { core, pre: { tag: pre[1].toLowerCase(), n: pre[2] ? Number(pre[2]) : 0 }, rest: [] };
+  return { core, rest: tail.split(/[.+-]/).filter(Boolean).map((p) => Number.parseInt(p, 10)) };
+}
+function compareParts(x, y) {
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const p = Number.isNaN(x[i]) ? 0 : x[i] ?? 0;
+    const q = Number.isNaN(y[i]) ? 0 : y[i] ?? 0;
+    if (p !== q) return p < q ? -1 : 1;
+  }
+  return 0;
+}
+function branchOf(version) {
+  return version.replace(/^v/, "").split(".").slice(0, 2).join(".");
+}
+function lineOf(version, major) {
+  const v = version.replace(/^v/, "");
+  return major ? v.split(".")[0] : branchOf(v);
+}
+function isReleaseVersion(version) {
+  return /^v?\d/.test(version) && !/-dev$|^dev-/.test(version);
+}
+
 // src/ops.ts
 import { existsSync as existsSync2, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
@@ -175,6 +221,11 @@ function clean(text, max = 160) {
   const one = text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max - 1)}\u2026` : one;
 }
+function cleanUrl(url) {
+  const u = (url ?? "").trim();
+  if (!/^https?:\/\/[^\s<>"'`\u0000-\u001f\u007f\u2028\u2029]+$/i.test(u)) return "";
+  return u.length > 300 ? "" : u;
+}
 function atLeast(level, min) {
   return LEVELS.indexOf(level) <= LEVELS.indexOf(min);
 }
@@ -182,7 +233,7 @@ function isAlert(item, levelFor = () => "high") {
   return item.matches.some((m) => !m.dev && atLeast(item.level, levelFor(m.project)));
 }
 function projectRisk(items, project) {
-  const mine = issuesOf(items.filter((i) => atLeast(i.level, "medium") && i.matches.some((m) => m.project === project && !m.dev)));
+  const mine = projectIssues(items.filter((i) => atLeast(i.level, "medium") && i.matches.some((m) => m.project === project && !m.dev))).filter((issue) => issue.top.matches.some((m) => m.project === project));
   if (!mine.length) return "risk: none known";
   return `risk: ${mine[0].top.level.toUpperCase()} (${countIssues(mine)})`;
 }
@@ -202,8 +253,17 @@ function issuesOf(items) {
   sorted.forEach((item, i) => groups.set(root(i), [...groups.get(root(i)) ?? [], item]));
   return [...groups.values()].map((group) => ({ top: group[0], items: group })).sort((a, b) => sortItems([a.top, b.top])[0] === a.top ? -1 : 1);
 }
+function projectIssues(items) {
+  const projects = [...new Set(items.flatMap((i) => i.matches.map((m) => m.project)))];
+  const out = issuesOf(items.filter((i) => !i.matches.length));
+  for (const project of projects) {
+    const view = items.filter((i) => i.matches.some((m) => m.project === project)).map((i) => ({ ...i, matches: i.matches.filter((m) => m.project === project) }));
+    out.push(...issuesOf(view).map((issue) => ({ ...issue, top: { ...issue.top, read: issue.top.read && issue.items.every((i) => i.kind !== "finding" || i.read) } })));
+  }
+  return out.sort((a, b) => sortItems([a.top, b.top])[0] === a.top ? -1 : 1);
+}
 function alertIssues(items, levelFor) {
-  return issuesOf(items).filter((issue) => isAlert(issue.top, levelFor));
+  return projectIssues(items).filter((issue) => isAlert(issue.top, levelFor));
 }
 function actionsOf(issues) {
   return new Set(issues.map((i) => {
@@ -220,7 +280,7 @@ function renderItem(item, sourceName, alsoReported = []) {
   const matches = item.matches.slice(0, 3).map((m) => `${m.project}: ${m.component} ${m.version}${m.fixed ? ` \u2192 ${m.fixed}` : ""}${m.dev ? " (dev-only)" : ""}`);
   if (matches.length) lines.push(`  affects ${matches.join("; ")}${item.matches.length > 3 ? `; +${item.matches.length - 3} more` : ""}`);
   const ids = [...item.cves, ...item.ids ?? []].slice(0, 4);
-  lines.push(`  ${[...ids, item.url].filter(Boolean).join(" \xB7 ")}`, `  id: ${item.id}${item.note ? ` \xB7 note: ${clean(item.note, 80)}` : ""}`);
+  lines.push(`  ${[...ids.map((id) => clean(id, 40)), cleanUrl(item.url)].filter(Boolean).join(" \xB7 ")}`, `  id: ${clean(item.id, 120)}${item.note ? ` \xB7 note: ${clean(item.note, 80)}` : ""}`);
   if (alsoReported.length) {
     const by = [...new Set(alsoReported.map((i) => sourceName(i.source)))];
     lines.push(`  also reported ${alsoReported.length}\xD7 by ${by.slice(0, 5).join(", ")}${by.length > 5 ? ", \u2026" : ""}`);
@@ -234,7 +294,7 @@ function renderOsGroup(key, group, sourceName) {
   const [project, , ecosystem] = key.split("|");
   const top = group[0].top;
   const packages = [...new Set(group.map((i) => i.top.matches.find((m) => m.os).component))];
-  const kernel = packages.includes("kernel");
+  const kernel = packages.includes("kernel") || /^Debian/.test(ecosystem) && packages.includes("linux");
   const lines = [
     `[${top.level.toUpperCase()}${group.some((i) => i.top.exploited) ? " \xB7 EXPLOITED" : ""}${group.some((i) => !i.top.read) ? " \xB7 UNREAD" : ""}] ${sourceName(top.source)} \xB7 ${project}: ${packages.length} ${ecosystem} package${packages.length === 1 ? "" : "s"} with security updates (${countIssues(group)})`,
     `  fix: \`${osUpgrade(ecosystem)}\`${kernel ? ", then reboot (the running kernel is affected)" : ""}`
@@ -306,7 +366,7 @@ function loadData() {
   }
   try {
     const data = JSON.parse(raw);
-    return { version: 1, stacks: data.stacks ?? {}, items: data.items ?? [], lastRefresh: data.lastRefresh, problems: data.problems, settings: data.settings };
+    return { version: 1, stacks: data.stacks ?? {}, items: data.items ?? [], lastRefresh: data.lastRefresh, ...data.lastFullRefresh ? { lastFullRefresh: data.lastFullRefresh } : {}, problems: data.problems, settings: data.settings };
   } catch (error) {
     throw new Error(`${dataFile()} is not valid JSON (${error.message}); fix or move it`);
   }
@@ -353,25 +413,6 @@ function alertLevelFor(data, project) {
   return data.stacks[project]?.alertLevel ?? data.settings?.alertLevel ?? LEVEL_DEFAULT;
 }
 
-// src/version.ts
-function compareVersions(a, b) {
-  const parts = (v) => v.replace(/^v/, "").split(/[.+-]/).map((p) => Number.parseInt(p, 10));
-  const x = parts(a);
-  const y = parts(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const p = Number.isNaN(x[i]) ? 0 : x[i] ?? 0;
-    const q = Number.isNaN(y[i]) ? 0 : y[i] ?? 0;
-    if (p !== q) return p < q ? -1 : 1;
-  }
-  return 0;
-}
-function branchOf(version) {
-  return version.replace(/^v/, "").split(".").slice(0, 2).join(".");
-}
-function isReleaseVersion(version) {
-  return /^v?\d/.test(version) && !/-dev$|^dev-/.test(version);
-}
-
 // src/match.ts
 var SECURITY = /security|vulnerab|advisory|CVE-\d|exploit|zero-day|0-day|patch(es|ed)? .*flaw/i;
 var SEVERE = /critical|remote code execution|\bRCE\b/i;
@@ -379,6 +420,11 @@ var NOTICE_DAYS = 14;
 var ECOSYSTEM_WORDS = { Packagist: "(?:composer|packagist)", npm: "(?:npm|node\\.?js|javascript)" };
 var PACKAGE_WORDS = "(?:package|library|module)s?";
 var ISSUE_WORDS = "(?:flaws?|vulnerab\\w*|bugs?|rce|patch\\w*|updat\\w*|releas\\w*|exploit\\w*|zero-days?|0-days?|security|advisor\\w*|cve-\\d)";
+function majorLines(component, registry) {
+  if (component.ecosystem === "npm" || component.ecosystem === "Packagist") return true;
+  const product = productOf(component, registry);
+  return !!product && registry.products[product]?.line === "major";
+}
 function productOf(component, registry) {
   if (component.product) return component.product;
   return Object.entries(registry.products).find(([, p]) => p.packages?.includes(component.name))?.[0];
@@ -425,8 +471,9 @@ function classify(item, source, stacks, registry, kev, peers, now = Date.now()) 
     for (const component of componentsOf(stack)) {
       const product = productOf(component, registry);
       if (!concerns(item.title, text, component, product, source, registry)) continue;
-      const branch = branchOf(component.version);
-      const inBranch = item.versions.filter((v) => branchOf(v) === branch);
+      const major = majorLines(component, registry);
+      const branch = lineOf(component.version, major);
+      const inBranch = item.versions.filter((v) => lineOf(v, major) === branch);
       const newer = component.exact === false ? [] : inBranch.filter((v) => compareVersions(v, component.version) > 0).sort(compareVersions);
       if (inBranch.length && !newer.length && component.exact !== false) continue;
       if (source.products?.length && item.versions.length && !inBranch.length) continue;
@@ -435,7 +482,8 @@ function classify(item, source, stacks, registry, kev, peers, now = Date.now()) 
         component: component.name,
         version: component.version,
         ...newer[0] ? { fixed: newer[0] } : {},
-        ...component.dev ? { dev: true } : {}
+        ...component.dev ? { dev: true } : {},
+        ...major ? { major: true } : {}
       });
     }
   }
@@ -446,7 +494,7 @@ function classify(item, source, stacks, registry, kev, peers, now = Date.now()) 
   const recent = item.published ? now - Date.parse(item.published) < NOTICE_DAYS * 24 * 36e5 : false;
   if (source.official && SECURITY.test(item.title) && !item.versions.length && recent) {
     const published = item.published ?? "";
-    const answered = peers.some((p) => p !== item && (p.published ?? "") >= published && p.versions.some((v) => matches.some((m) => branchOf(v) === branchOf(m.version))));
+    const answered = peers.some((p) => p !== item && (p.published ?? "") >= published && p.versions.some((v) => matches.some((m) => lineOf(v, !!m.major) === lineOf(m.version, !!m.major))));
     if (answered) return { level: "low", exploited, confirmed: true, matches };
     return { level: SEVERE.test(item.title) ? "critical" : "high", exploited, confirmed: false, matches };
   }
@@ -457,7 +505,8 @@ function extractFacts(title, text) {
   const all = `${title} ${text}`;
   return {
     cves: [...new Set(all.match(/CVE-\d{4}-\d{4,}/g) ?? [])],
-    versions: [...new Set(all.match(/\b\d+\.\d+\.\d+\b/g) ?? [])].slice(0, 50)
+    // "Node.js v22.13.1": a leading "v" is part of how versions are written, not part of the number.
+    versions: [...new Set([...all.matchAll(/(?<![\w.])v?(\d+\.\d+\.\d+)\b/g)].map((m) => m[1]))].slice(0, 50)
   };
 }
 
@@ -478,15 +527,19 @@ b=$(command -v node) && say nodejs "$("$b" -v 2>/dev/null)" "$(readlink -f "$b")
 b=$(command -v openssl) && say openssl "$("$b" version 2>/dev/null | awk '{print $2}')" "$(readlink -f "$b")"
 [ -f /www/server/panel/class/common.py ] && echo "aapanel=$(sed -n "s/.*g\.version = '\([0-9.]*\)'.*/\1/p" /www/server/panel/class/common.py | head -1)|-"
 echo "kernel=$(uname -r)"
-if command -v rpm >/dev/null 2>&1; then rpm -qa --qf 'pkg=%{NAME} %{EPOCH}:%{VERSION}-%{RELEASE}\n'; elif command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='pkg=${"$"}{Package} ${"$"}{Version}\n'; fi
+if command -v rpm >/dev/null 2>&1; then rpm -qa --qf 'pkg=%{NAME} %{EPOCH}:%{VERSION}-%{RELEASE}\n'; elif command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='pkg=${"$"}{source:Package} ${"$"}{source:Version}\n' | sort -u; echo "kernelpkg=$(dpkg-query -W -f='${"$"}{Version}' "linux-image-$(uname -r)" 2>/dev/null)"; fi
 `;
-var TARGET = /^[A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+$|^[A-Za-z0-9.:_-]+$/;
-function runProbe(ssh, timeoutMs = 3e4) {
+var TARGET = /^(?!-)[A-Za-z0-9._-]+@(?!-)[A-Za-z0-9.:_-]+$|^(?!-)[A-Za-z0-9.:_-]+$/;
+function sshArgs(ssh) {
   if (!TARGET.test(ssh.target)) throw new Error(`"${ssh.target}" is not a user@host`);
   const args = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
   if (ssh.port) args.push("-p", String(ssh.port));
   if (ssh.identity) args.push("-i", ssh.identity.replace(/^~(?=\/)/, homedir2()));
-  args.push(ssh.target, "sh -s");
+  args.push("--", ssh.target, "sh -s");
+  return args;
+}
+function runProbe(ssh, timeoutMs = 3e4) {
+  const args = sshArgs(ssh);
   return new Promise((resolve2, reject) => {
     const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
@@ -522,6 +575,8 @@ function parseProbe(output, host) {
   const osLine = lines.find((l) => l.startsWith("os="))?.slice(3).trim().split(" ") ?? [];
   const ecosystem = osLine[0] && osLine[1] ? OSV_ECOSYSTEM[osLine[0]]?.(osLine[1].split(".")[0]) : void 0;
   const running = lines.find((l) => l.startsWith("kernel="))?.slice(7).trim();
+  const kernelPackage = lines.find((l) => l.startsWith("kernelpkg="))?.slice(10).trim();
+  const debian = ecosystem?.startsWith("Debian:") ?? false;
   const packages = [];
   for (const line of lines) {
     const at = line.indexOf("=");
@@ -579,7 +634,13 @@ function parseProbe(output, host) {
         break;
     }
   }
-  if (packages.length) {
+  if (packages.length && debian) {
+    const others = packages.filter((p) => p.name !== "linux" && !p.name.startsWith("linux-signed"));
+    if (kernelPackage && /^\d/.test(kernelPackage)) others.push({ name: "linux", version: kernelPackage, ecosystem, source, note: `running kernel ${running ?? ""}`.trim() });
+    else if (running) notes.push(`kernel ${running}: its package version could not be read, so it is not checked`);
+    components.push(...others);
+    notes.push(`${others.length} ${ecosystem} packages read from the server`);
+  } else if (packages.length) {
     const kernels = packages.filter((p) => /^kernel(-core|-modules.*)?$/.test(p.name));
     const runningVersion = running?.replace(/\.(x86_64|aarch64|ppc64le|s390x|noarch)$/, "");
     const others = packages.filter((p) => !p.name.startsWith("kernel"));
@@ -635,7 +696,7 @@ import { createHash as createHash2 } from "node:crypto";
 import { createHash } from "node:crypto";
 import { mkdirSync as mkdirSync2, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join3 } from "node:path";
-var USER_AGENT = "stackwatch/0.1.1 (+https://github.com/MoheyElbaz/stackwatch-claude-plugin)";
+var USER_AGENT = `stackwatch/${VERSION} (+https://github.com/MoheyElbaz/stackwatch-claude-plugin)`;
 async function fetchCached(url, options) {
   const method = options.method ?? "GET";
   const key = options.cacheKey ?? createHash("sha256").update(`${method} ${url} ${options.body ?? ""}`).digest("hex").slice(0, 32);
@@ -4492,15 +4553,15 @@ async function loadNvd(source, cpe, version, problems, timeoutMs, quick) {
     return (JSON.parse(res.body).vulnerabilities ?? []).map((v) => v.cve);
   } catch (error) {
     if (!quick) problems.push(`${source.name} (${cpe}): ${error.message}`);
-    return [];
+    return null;
   }
 }
 var NVD_SPACING_MS = 6500;
 function nvdItems(source, project, component, cpe, cves, kev, now) {
-  return cves.filter((c) => c.vulnStatus !== "Rejected").map((cve) => {
+  return cves.filter((c) => c.vulnStatus !== "Rejected" && affects(c, cpe, component.version)).map((cve) => {
     const exploited = kev.has(cve.id);
     const fixed = fixedFor(cve, cpe, component.version);
-    const metric = ["cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"].map((k) => cve.metrics?.[k]?.[0]?.cvssData).find(Boolean);
+    const entry = ["cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"].map((k) => cve.metrics?.[k]?.[0]).find((m) => m?.cvssData);
     const description = cve.descriptions?.find((d) => d.lang === "en")?.value ?? cve.id;
     return {
       id: `${source.id}:${project}:${component.name}:${cve.id}`,
@@ -4512,13 +4573,42 @@ function nvdItems(source, project, component, cpe, cves, kev, now) {
       firstSeen: now,
       cves: [cve.id],
       versions: fixed ? [fixed] : [],
-      level: exploited ? "critical" : levelFromLabel(metric?.baseSeverity) ?? "medium",
+      level: exploited ? "critical" : nvdLevel(entry),
       exploited,
       confirmed: true,
       matches: [{ project, component: component.name, version: component.version, ...fixed ? { fixed } : {} }],
       read: false
     };
   });
+}
+function nvdLevel(entry) {
+  const label2 = levelFromLabel(entry?.cvssData?.baseSeverity ?? entry?.baseSeverity);
+  if (label2) return label2;
+  const score = entry?.cvssData?.baseScore;
+  return typeof score === "number" ? levelFromScore(score) : "medium";
+}
+function affects(cve, cpe, version) {
+  const v = version.replace(/^v(?=\d)/, "");
+  for (const config of cve.configurations ?? []) {
+    for (const node of config.nodes ?? []) {
+      for (const m of node.cpeMatch ?? []) {
+        if (!m.vulnerable || !m.criteria?.startsWith(`cpe:2.3:a:${cpe}:`)) continue;
+        const [, , , , , listed = "*", update = "*"] = m.criteria.split(":");
+        if (update !== "*" && update !== "-") continue;
+        if (listed !== "*" && listed !== "-") {
+          if (compareVersions(listed, v) === 0) return true;
+          continue;
+        }
+        if (listed === "-") continue;
+        if (m.versionStartIncluding && compareVersions(v, m.versionStartIncluding) < 0) continue;
+        if (m.versionStartExcluding && compareVersions(v, m.versionStartExcluding) <= 0) continue;
+        if (m.versionEndExcluding && compareVersions(v, m.versionEndExcluding) >= 0) continue;
+        if (m.versionEndIncluding && compareVersions(v, m.versionEndIncluding) > 0) continue;
+        return true;
+      }
+    }
+  }
+  return false;
 }
 function fixedFor(cve, cpe, version) {
   for (const config of cve.configurations ?? []) {
@@ -4536,6 +4626,7 @@ function fixedFor(cve, cpe, version) {
 // src/sources/osv.ts
 var HOUR = 36e5;
 var BATCH = 500;
+var MAX_PAGES = 20;
 async function queryOsv(source, components, problems, timeoutMs) {
   const checkable = components.filter((c) => c.ecosystem && isReleaseVersion(c.version));
   const hits = [];
@@ -4548,7 +4639,12 @@ async function queryOsv(source, components, problems, timeoutMs) {
       const res = await fetchCached(`${source.url}/querybatch`, { method: "POST", body, ttlMs: (source.ttlMinutes ?? 60) * 6e4, timeoutMs });
       if (res.stale) problems.push(`${source.name}: unreachable, package results are from the last successful check`);
       const parsed = JSON.parse(res.body);
-      parsed.results.forEach((r, j) => r.vulns?.forEach((v) => hits.push({ component: chunk[j], id: v.id, modified: v.modified })));
+      const more = [];
+      parsed.results.forEach((r, j) => {
+        r.vulns?.forEach((v) => hits.push({ component: chunk[j], id: v.id, modified: v.modified }));
+        if (r.next_page_token) more.push({ component: chunk[j], token: r.next_page_token });
+      });
+      await mapLimit(more, 4, (m) => nextPages(source, m.component, m.token, hits, problems, timeoutMs));
     } catch (error) {
       problems.push(`${source.name}: ${error.message}`);
     }
@@ -4570,8 +4666,24 @@ async function queryOsv(source, components, problems, timeoutMs) {
   for (const h of hits) out.set(h.component, [...out.get(h.component) ?? [], records.get(h.id) ?? { id: h.id }]);
   return out;
 }
+async function nextPages(source, component, first, hits, problems, timeoutMs) {
+  let token = first;
+  for (let page = 0; token && page < MAX_PAGES; page++) {
+    const body = JSON.stringify({ package: { name: component.name, ecosystem: component.ecosystem }, version: component.version.replace(/^v(?=\d)/, ""), page_token: token });
+    try {
+      const res = await fetchCached(`${source.url}/query`, { method: "POST", body, ttlMs: (source.ttlMinutes ?? 60) * 6e4, timeoutMs });
+      const parsed = JSON.parse(res.body);
+      parsed.vulns?.forEach((v) => hits.push({ component, id: v.id, modified: v.modified }));
+      token = parsed.next_page_token;
+    } catch (error) {
+      problems.push(`${source.name} (${component.name}, more results): ${error.message}`);
+      return;
+    }
+  }
+  if (token) problems.push(`${source.name}: ${component.name} has more advisories than stackwatch reads; showing the first ${MAX_PAGES + 1} pages`);
+}
 function osvItem(source, project, component, record, kev, now) {
-  const aliases = (record.aliases ?? []).filter((a) => a !== record.id);
+  const aliases = [.../* @__PURE__ */ new Set([...record.aliases ?? [], ...record.upstream ?? [], ...record.related ?? []])].filter((a) => a !== record.id);
   const cves = [record.id, ...aliases].filter((id) => id.startsWith("CVE-"));
   const exploited = cves.some((cve) => kev.has(cve));
   const fixed = fixedVersions(record, component);
@@ -4612,12 +4724,29 @@ function osvLevel(record) {
   return "medium";
 }
 function fixedVersions(record, component) {
-  const fixed = /* @__PURE__ */ new Set();
+  const installed = plain2(component.version);
+  const all = [];
+  const ours = [];
   for (const a of record.affected ?? []) {
     if (a.package?.name !== component.name) continue;
-    for (const r of a.ranges ?? []) for (const e of r.events ?? []) if (e.fixed) fixed.add(e.fixed);
+    for (const r of a.ranges ?? []) {
+      let introduced;
+      for (const e of r.events ?? []) {
+        if (e.introduced !== void 0) introduced = e.introduced;
+        if (!e.fixed) continue;
+        all.push(e.fixed);
+        const from = introduced === void 0 || introduced === "0" || compareVersions(plain2(introduced), installed) <= 0;
+        if (from && compareVersions(plain2(e.fixed), installed) > 0) ours.push(e.fixed);
+      }
+    }
   }
-  return [...fixed];
+  const byVersion = (x, y) => compareVersions(plain2(x), plain2(y));
+  const above = all.filter((f) => compareVersions(plain2(f), installed) > 0).sort(byVersion);
+  const first = ours.sort(byVersion)[0] ?? above[0];
+  return [...new Set(first ? [first, ...all] : all)];
+}
+function plain2(version) {
+  return version.replace(/^v(?=\d)/, "").replace(/^\d+:/, "");
 }
 function firstLine(text) {
   return (text ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
@@ -4652,13 +4781,31 @@ async function refresh(options = {}) {
   });
   const news = matchNews([...stored.values()], registry, stacks, kev, now, firstRun, false, openOsCves(stacks, findings));
   const items = retain([...news, ...findings], Date.parse(now));
+  const was = new Map(start.items.map((i) => [i.id, i]));
+  const stacksAtStart = JSON.stringify(start.stacks);
   const saved = updateData((current) => {
     const latest = new Map(current.items.map((i) => [i.id, i]));
     current.items = items.map((i) => {
       const other = latest.get(i.id);
-      return other?.read && !i.read ? { ...i, read: true, readAt: other.readAt, note: other.note } : i;
+      if (!other) return i;
+      const before = was.get(i.id);
+      let next = i;
+      if (before && (other.read !== before.read || other.note !== before.note)) {
+        const { readAt: _readAt, note: _note, ...rest } = next;
+        next = { ...rest, read: other.read, ...other.readAt ? { readAt: other.readAt } : {}, ...other.note ? { note: other.note } : {} };
+      } else if (other.read && !next.read) {
+        next = { ...next, read: true, ...other.readAt ? { readAt: other.readAt } : {}, ...other.note ? { note: other.note } : {} };
+      }
+      if (other.notifiedAt && !next.notifiedAt) next = { ...next, notifiedAt: other.notifiedAt };
+      return next;
     });
-    current.lastRefresh = now;
+    if (JSON.stringify(current.stacks) !== stacksAtStart) {
+      current.items = rematch(current.items, Object.values(current.stacks));
+      current.lastRefresh = void 0;
+    } else {
+      current.lastRefresh = now;
+      if (!options.quick) current.lastFullRefresh = now;
+    }
     current.problems = [...new Set(problems)];
     return current.items;
   });
@@ -4690,7 +4837,8 @@ function newsItem(source, entry, previous, now) {
     matches: previous?.matches ?? [],
     read: previous?.read ?? false,
     ...previous?.readAt ? { readAt: previous.readAt } : {},
-    ...previous?.note ? { note: previous.note } : {}
+    ...previous?.note ? { note: previous.note } : {},
+    ...previous?.notifiedAt ? { notifiedAt: previous.notifiedAt } : {}
   };
 }
 function openOsCves(stacks, findings) {
@@ -4734,9 +4882,17 @@ async function computeFindings(registry, stacks, kev, previous, problems, timeou
   const before = new Map(previous.filter((i) => i.kind === "finding").map((i) => [i.id, i]));
   const keep = (item) => {
     const old = before.get(item.id);
-    return old ? { ...item, firstSeen: old.firstSeen, read: old.read, ...old.readAt ? { readAt: old.readAt } : {}, ...old.note ? { note: old.note } : {} } : item;
+    return old ? { ...item, firstSeen: old.firstSeen, read: old.read, ...old.readAt ? { readAt: old.readAt } : {}, ...old.note ? { note: old.note } : {}, ...old.notifiedAt ? { notifiedAt: old.notifiedAt } : {} } : item;
   };
   const items = [];
+  const guarded = async (prefix, lookup) => {
+    const problemsBefore = problems.length;
+    const countBefore = items.length;
+    const ok = await lookup();
+    if (ok !== false && problems.length === problemsBefore) return;
+    const got = new Set(items.slice(countBefore).map((i) => i.id));
+    for (const [id, old] of before) if (id.startsWith(prefix) && !got.has(id)) items.push(old);
+  };
   const osv = registry.sources.find((s) => s.type === "osv");
   const eol = registry.sources.find((s) => s.type === "endoflife");
   const nvd = registry.sources.find((s) => s.type === "nvd");
@@ -4745,24 +4901,36 @@ async function computeFindings(registry, stacks, kev, previous, problems, timeou
   for (const stack of stacks) {
     const components = componentsOf(stack);
     if (osv) {
-      for (const [component, records] of await queryOsv(osv, components, problems, timeoutMs)) {
-        for (const record of records) items.push(keep(osvItem(osv, stack.project, component, record, kev, now)));
-      }
+      await guarded(`${osv.id}:${stack.project}:`, async () => {
+        for (const [component, records] of await queryOsv(osv, components, problems, timeoutMs)) {
+          for (const record of records) items.push(keep(osvItem(osv, stack.project, component, record, kev, now)));
+        }
+      });
     }
     for (const component of components.filter((c) => c.product)) {
       const product = productOf(component, registry);
       const info = registry.products[product];
       if (eol && info && info.endoflife !== false) {
         const eolId = info?.endoflife || product;
-        if (!releases.has(eolId)) releases.set(eolId, loadEol(eol, eolId, problems, timeoutMs));
-        for (const item of eolItems(eol, stack.project, component, eolId, await releases.get(eolId), now)) items.push(keep(item));
+        if (!releases.has(eolId)) {
+          const count = problems.length;
+          releases.set(eolId, loadEol(eol, eolId, problems, timeoutMs).then((list) => ({ list, failed: problems.length > count })));
+        }
+        await guarded(`${eol.id}:${stack.project}:${component.name}:`, async () => {
+          const loaded = await releases.get(eolId);
+          for (const item of eolItems(eol, stack.project, component, eolId, loaded.list, now)) items.push(keep(item));
+          return !loaded.failed;
+        });
       }
       if (nvd && info?.cpe && !component.packaged && component.exact !== false) {
         for (const cpe of info.cpe) {
           if (!quick) await new Promise((r) => setTimeout(r, Math.max(0, lastNvd + NVD_SPACING_MS - Date.now())));
-          const cves = await loadNvd(nvd, cpe, component.version, problems, timeoutMs, quick);
+          await guarded(`${nvd.id}:${stack.project}:${component.name}:`, async () => {
+            const cves = await loadNvd(nvd, cpe, component.version, problems, timeoutMs, quick);
+            if (cves === null) return false;
+            for (const item of nvdItems(nvd, stack.project, component, cpe, cves, kev, now)) items.push(keep(item));
+          });
           if (!quick) lastNvd = Date.now();
-          for (const item of nvdItems(nvd, stack.project, component, cpe, cves, kev, now)) items.push(keep(item));
         }
       }
     }
@@ -4781,12 +4949,14 @@ function retain(items, now) {
 
 // src/ops.ts
 var STALE_MS = 60 * 6e4;
+var FULL_STALE_MS = 12 * 60 * 6e4;
 async function initProject(path, options = {}) {
   const root = resolve(path);
   if (!existsSync2(root) || !statSync(root).isDirectory()) throw new Error(`${root} is not a directory`);
   const project = projectName(options.name ?? basename(root));
   const existing = loadData().stacks[project];
   const ssh = options.ssh ?? existing?.ssh;
+  if (ssh && !TARGET.test(ssh.target)) throw new Error(`"${ssh.target}" is not a user@host`);
   const exclude = options.exclude?.length ? options.exclude : existing?.exclude ?? [];
   const found = detect(root, exclude);
   const probe = ssh ? await probeServer(ssh) : null;
@@ -4889,6 +5059,9 @@ async function probeServer(ssh) {
 }
 function addComponent(project, component) {
   const registry = loadRegistry();
+  if (!component.product && !component.ecosystem) {
+    throw new Error(`say which product ${component.name} is (e.g. --product php), so it can be checked. Known: ${Object.keys(registry.products).join(", ")}`);
+  }
   if (component.product && !registry.products[component.product]) {
     throw new Error(`unknown product "${component.product}". Known: ${Object.keys(registry.products).join(", ")} (add others under "products" in ~/.stackwatch/sources.json)`);
   }
@@ -4953,7 +5126,8 @@ function changeStacks(change) {
 }
 async function fresh(force = false) {
   const data = loadData();
-  if (force || !data.lastRefresh || Date.now() - Date.parse(data.lastRefresh) > STALE_MS) {
+  const fullDue = !data.lastFullRefresh || Date.now() - Date.parse(data.lastFullRefresh) > FULL_STALE_MS;
+  if (force || fullDue || !data.lastRefresh || Date.now() - Date.parse(data.lastRefresh) > STALE_MS) {
     const result = await refresh();
     return { data: loadData(), problems: result.problems };
   }
@@ -5020,7 +5194,7 @@ function markRead(options) {
     const wanted = new Set(options.ids ?? []);
     const levels = levelsOf(data);
     if (options.alerts) for (const issue of alertIssues(data.items, levels)) for (const i of issue.items) wanted.add(i.id);
-    for (const issue of issuesOf(data.items)) if (issue.items.some((i) => wanted.has(i.id))) for (const i of issue.items) wanted.add(i.id);
+    for (const issue of projectIssues(data.items)) if (issue.items.some((i) => wanted.has(i.id))) for (const i of issue.items) wanted.add(i.id);
     const at = (/* @__PURE__ */ new Date()).toISOString();
     let count = 0;
     data.items = data.items.map((i) => {
@@ -5079,12 +5253,14 @@ export {
   LEVELS,
   UNTRUSTED_NOTE,
   clean,
+  cleanUrl,
   alertIssues,
   actionsOf,
   renderAlerts,
   home,
   logFile,
   loadRegistry,
+  VERSION,
   loadData,
   updateData,
   alertLevelFor,

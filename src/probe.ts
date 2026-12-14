@@ -23,20 +23,28 @@ b=$(command -v node) && say nodejs "$("$b" -v 2>/dev/null)" "$(readlink -f "$b")
 b=$(command -v openssl) && say openssl "$("$b" version 2>/dev/null | awk '{print $2}')" "$(readlink -f "$b")"
 [ -f /www/server/panel/class/common.py ] && echo "aapanel=$(sed -n "s/.*g\.version = '\([0-9.]*\)'.*/\1/p" /www/server/panel/class/common.py | head -1)|-"
 echo "kernel=$(uname -r)"
-if command -v rpm >/dev/null 2>&1; then rpm -qa --qf 'pkg=%{NAME} %{EPOCH}:%{VERSION}-%{RELEASE}\n'; elif command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='pkg=${'$'}{Package} ${'$'}{Version}\n'; fi
+if command -v rpm >/dev/null 2>&1; then rpm -qa --qf 'pkg=%{NAME} %{EPOCH}:%{VERSION}-%{RELEASE}\n'; elif command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='pkg=${'$'}{source:Package} ${'$'}{source:Version}\n' | sort -u; echo "kernelpkg=$(dpkg-query -W -f='${'$'}{Version}' "linux-image-$(uname -r)" 2>/dev/null)"; fi
 `;
 
-const TARGET = /^[A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+$|^[A-Za-z0-9.:_-]+$/;
+/** user@host or host. Neither part may start with "-": ssh would read it as an option ("-Fconfig"). */
+export const TARGET = /^(?!-)[A-Za-z0-9._-]+@(?!-)[A-Za-z0-9.:_-]+$|^(?!-)[A-Za-z0-9.:_-]+$/;
 
-/** Runs the version script on the server with the user's own SSH setup (key or agent, never a password). */
-export function runProbe(ssh: SshTarget, timeoutMs = 30000): Promise<string> {
+/** ssh's arguments for a target, refused when the target is not a plain user@host. */
+export function sshArgs(ssh: SshTarget): string[] {
   if (!TARGET.test(ssh.target)) throw new Error(`"${ssh.target}" is not a user@host`);
   // BatchMode: never prompt (no passwords). Host keys are the user's own known_hosts: an unknown
   // host fails rather than being trusted silently.
   const args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
   if (ssh.port) args.push('-p', String(ssh.port));
   if (ssh.identity) args.push('-i', ssh.identity.replace(/^~(?=\/)/, homedir()));
-  args.push(ssh.target, 'sh -s');
+  // "--": whatever the target is, ssh takes it as the destination, never as an option.
+  args.push('--', ssh.target, 'sh -s');
+  return args;
+}
+
+/** Runs the version script on the server with the user's own SSH setup (key or agent, never a password). */
+export function runProbe(ssh: SshTarget, timeoutMs = 30000): Promise<string> {
+  const args = sshArgs(ssh);
 
   return new Promise((resolve, reject) => {
     // No shell: the target and key path are arguments, never parsed as commands.
@@ -75,6 +83,9 @@ export function parseProbe(output: string, host: string): { components: Componen
   const osLine = lines.find((l) => l.startsWith('os='))?.slice(3).trim().split(' ') ?? [];
   const ecosystem = osLine[0] && osLine[1] ? OSV_ECOSYSTEM[osLine[0]]?.(osLine[1].split('.')[0]!) : undefined;
   const running = lines.find((l) => l.startsWith('kernel='))?.slice(7).trim();
+  // Debian: the running kernel's package version ("6.1.76-1"); its advisories are for source package "linux".
+  const kernelPackage = lines.find((l) => l.startsWith('kernelpkg='))?.slice(10).trim();
+  const debian = ecosystem?.startsWith('Debian:') ?? false;
   const packages: Component[] = [];
 
   for (const line of lines) {
@@ -124,7 +135,14 @@ export function parseProbe(output: string, host: string): { components: Componen
   }
 
   // Installed kernels that are not running don't matter; the running one is what an attacker meets.
-  if (packages.length) {
+  if (packages.length && debian) {
+    // Packages are read by source name, which is what Debian's advisories use (openssl, not libssl3).
+    const others = packages.filter((p) => p.name !== 'linux' && !p.name.startsWith('linux-signed'));
+    if (kernelPackage && /^\d/.test(kernelPackage)) others.push({ name: 'linux', version: kernelPackage, ecosystem: ecosystem!, source, note: `running kernel ${running ?? ''}`.trim() });
+    else if (running) notes.push(`kernel ${running}: its package version could not be read, so it is not checked`);
+    components.push(...others);
+    notes.push(`${others.length} ${ecosystem} packages read from the server`);
+  } else if (packages.length) {
     const kernels = packages.filter((p) => /^kernel(-core|-modules.*)?$/.test(p.name));
     const runningVersion = running?.replace(/\.(x86_64|aarch64|ppc64le|s390x|noarch)$/, '');
     const others = packages.filter((p) => !p.name.startsWith('kernel'));

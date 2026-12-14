@@ -114,10 +114,10 @@ export async function startMcpServer(version: string): Promise<void> {
       project: z.string(),
       name: z.string().describe('e.g. php, mariadb, apache'),
       version: z.string().describe('Exact version, e.g. 8.3.20'),
-      product: z.string().optional(),
+      product: z.string().describe('Required: what it is, so it can be checked (php, nodejs, mariadb, ...)'),
       note: z.string().optional(),
     },
-  }, ({ project, name, version, product, note }) => run(() => addComponent(project, { name, version, ...(product ? { product } : {}), ...(note ? { note } : {}) })));
+  }, ({ project, name, version, product, note }) => run(() => addComponent(project, { name, version, product, ...(note ? { note } : {}) })));
 
   server.registerTool('stack_remove', {
     title: 'Remove a runtime or server',

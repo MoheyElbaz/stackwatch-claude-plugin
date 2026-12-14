@@ -10,6 +10,17 @@ export function clean(text: string, max = 160): string {
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
 
+/**
+ * A link from a feed, safe to print: an http(s) URL with no spaces or control characters, else
+ * nothing. A feed could otherwise end the alert block and write its own lines after it.
+ */
+export function cleanUrl(url: string | undefined): string {
+  const u = (url ?? '').trim();
+  // eslint-disable-next-line no-control-regex
+  if (!/^https?:\/\/[^\s<>"'`\u0000-\u001f\u007f\u2028\u2029]+$/i.test(u)) return '';
+  return u.length > 300 ? '' : u;
+}
+
 export function atLeast(level: Level, min: Level): boolean {
   return LEVELS.indexOf(level) <= LEVELS.indexOf(min);
 }
@@ -24,7 +35,8 @@ export function isAlert(item: Item, levelFor: (project: string) => Level = () =>
 
 /** A project's risk: the worst open issue about what it deploys, read or not, with the counts. */
 export function projectRisk(items: Item[], project: string): string {
-  const mine = issuesOf(items.filter((i) => atLeast(i.level, 'medium') && i.matches.some((m) => m.project === project && !m.dev)));
+  const mine = projectIssues(items.filter((i) => atLeast(i.level, 'medium') && i.matches.some((m) => m.project === project && !m.dev)))
+    .filter((issue) => issue.top.matches.some((m) => m.project === project));
   if (!mine.length) return 'risk: none known';
   return `risk: ${mine[0]!.top.level.toUpperCase()} (${countIssues(mine)})`;
 }
@@ -55,9 +67,26 @@ export function issuesOf(items: Item[]): Issue[] {
   return [...groups.values()].map((group) => ({ top: group[0]!, items: group })).sort((a, b) => sortItems([a.top, b.top])[0] === a.top ? -1 : 1);
 }
 
-/** Issues to raise: their most urgent report is an alert. Unread when that report is. */
+/**
+ * Issues one project at a time: the same CVE in two projects is two things to fix, each with its
+ * own level, read mark and fix. Each issue's items carry only that project's matches. News that
+ * concerns no project forms issues of its own.
+ */
+export function projectIssues(items: Item[]): Issue[] {
+  const projects = [...new Set(items.flatMap((i) => i.matches.map((m) => m.project)))];
+  const out: Issue[] = issuesOf(items.filter((i) => !i.matches.length));
+  for (const project of projects) {
+    const view = items.filter((i) => i.matches.some((m) => m.project === project)).map((i) => ({ ...i, matches: i.matches.filter((m) => m.project === project) }));
+    // News can be shared by projects, and its read mark with it: the issue is read for this project
+    // only when this project's own findings are read too.
+    out.push(...issuesOf(view).map((issue) => ({ ...issue, top: { ...issue.top, read: issue.top.read && issue.items.every((i) => i.kind !== 'finding' || i.read) } })));
+  }
+  return out.sort((a, b) => (sortItems([a.top, b.top])[0] === a.top ? -1 : 1));
+}
+
+/** Issues to raise: their most urgent report is an alert for the issue's project. Unread when it is. */
 export function alertIssues(items: Item[], levelFor: (project: string) => Level): Issue[] {
-  return issuesOf(items).filter((issue) => isAlert(issue.top, levelFor));
+  return projectIssues(items).filter((issue) => isAlert(issue.top, levelFor));
 }
 
 /** What there is to do: one per component, and one per server for all its OS packages. */
@@ -80,7 +109,7 @@ export function renderItem(item: Item, sourceName: SourceName, alsoReported: Ite
   const matches = item.matches.slice(0, 3).map((m) => `${m.project}: ${m.component} ${m.version}${m.fixed ? ` → ${m.fixed}` : ''}${m.dev ? ' (dev-only)' : ''}`);
   if (matches.length) lines.push(`  affects ${matches.join('; ')}${item.matches.length > 3 ? `; +${item.matches.length - 3} more` : ''}`);
   const ids = [...item.cves, ...(item.ids ?? [])].slice(0, 4);
-  lines.push(`  ${[...ids, item.url].filter(Boolean).join(' · ')}`, `  id: ${item.id}${item.note ? ` · note: ${clean(item.note, 80)}` : ''}`);
+  lines.push(`  ${[...ids.map((id) => clean(id, 40)), cleanUrl(item.url)].filter(Boolean).join(' · ')}`, `  id: ${clean(item.id, 120)}${item.note ? ` · note: ${clean(item.note, 80)}` : ''}`);
   if (alsoReported.length) {
     const by = [...new Set(alsoReported.map((i) => sourceName(i.source)))];
     lines.push(`  also reported ${alsoReported.length}× by ${by.slice(0, 5).join(', ')}${by.length > 5 ? ', …' : ''}`);
@@ -105,7 +134,8 @@ function renderOsGroup(key: string, group: Issue[], sourceName: SourceName): str
   const [project, , ecosystem] = key.split('|') as [string, string, string];
   const top = group[0]!.top;
   const packages = [...new Set(group.map((i) => i.top.matches.find((m) => m.os)!.component))];
-  const kernel = packages.includes('kernel');
+  // rpm systems call the running kernel "kernel"; Debian's advisories call it "linux".
+  const kernel = packages.includes('kernel') || (/^Debian/.test(ecosystem) && packages.includes('linux'));
   const lines = [
     `[${top.level.toUpperCase()}${group.some((i) => i.top.exploited) ? ' · EXPLOITED' : ''}${group.some((i) => !i.top.read) ? ' · UNREAD' : ''}] ${sourceName(top.source)} · ${project}: ${packages.length} ${ecosystem} package${packages.length === 1 ? '' : 's'} with security updates (${countIssues(group)})`,
     `  fix: \`${osUpgrade(ecosystem)}\`${kernel ? ', then reboot (the running kernel is affected)' : ''}`,

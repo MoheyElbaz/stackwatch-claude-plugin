@@ -290,7 +290,8 @@
       ],
       "cpe": [
         "nodejs:node.js"
-      ]
+      ],
+      "line": "major"
     },
     "laravel": {
       "names": [
@@ -349,7 +350,8 @@
       ],
       "cpe": [
         "postgresql:postgresql"
-      ]
+      ],
+      "line": "major"
     },
     "redis": {
       "names": [

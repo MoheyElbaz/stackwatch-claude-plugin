@@ -63,13 +63,34 @@ export async function refresh(options: RefreshOptions = {}): Promise<RefreshResu
   const news = matchNews([...stored.values()], registry, stacks, kev, now, firstRun, false, openOsCves(stacks, findings));
   const items = retain([...news, ...findings], Date.parse(now));
 
+  const was = new Map(start.items.map((i) => [i.id, i]));
+  const stacksAtStart = JSON.stringify(start.stacks);
   const saved = updateData((current) => {
     const latest = new Map(current.items.map((i) => [i.id, i]));
+    // Marks made while this ran (read, unread, a note, an announcement) win over the copy it started from.
     current.items = items.map((i) => {
       const other = latest.get(i.id);
-      return other?.read && !i.read ? { ...i, read: true, readAt: other.readAt, note: other.note } : i;
+      if (!other) return i;
+      const before = was.get(i.id);
+      let next = i;
+      if (before && (other.read !== before.read || other.note !== before.note)) {
+        const { readAt: _readAt, note: _note, ...rest } = next;
+        next = { ...rest, read: other.read, ...(other.readAt ? { readAt: other.readAt } : {}), ...(other.note ? { note: other.note } : {}) };
+      } else if (other.read && !next.read) {
+        next = { ...next, read: true, ...(other.readAt ? { readAt: other.readAt } : {}), ...(other.note ? { note: other.note } : {}) };
+      }
+      if (other.notifiedAt && !next.notifiedAt) next = { ...next, notifiedAt: other.notifiedAt };
+      return next;
     });
-    current.lastRefresh = now;
+    if (JSON.stringify(current.stacks) !== stacksAtStart) {
+      // A project changed while this ran: these findings are for the old stacks. Match the news to the
+      // new ones and leave the check due, so the next view computes the findings again.
+      current.items = rematch(current.items, Object.values(current.stacks));
+      current.lastRefresh = undefined;
+    } else {
+      current.lastRefresh = now;
+      if (!options.quick) current.lastFullRefresh = now;
+    }
     current.problems = [...new Set(problems)];
     return current.items;
   });
@@ -107,6 +128,7 @@ function newsItem(source: Source, entry: FeedItem, previous: Item | undefined, n
     read: previous?.read ?? false,
     ...(previous?.readAt ? { readAt: previous.readAt } : {}),
     ...(previous?.note ? { note: previous.note } : {}),
+    ...(previous?.notifiedAt ? { notifiedAt: previous.notifiedAt } : {}),
   };
 }
 
@@ -161,38 +183,64 @@ async function computeFindings(registry: Registry, stacks: Stack[], kev: Kev, pr
   const before = new Map(previous.filter((i) => i.kind === 'finding').map((i) => [i.id, i]));
   const keep = (item: Item): Item => {
     const old = before.get(item.id);
-    return old ? { ...item, firstSeen: old.firstSeen, read: old.read, ...(old.readAt ? { readAt: old.readAt } : {}), ...(old.note ? { note: old.note } : {}) } : item;
+    return old ? { ...item, firstSeen: old.firstSeen, read: old.read, ...(old.readAt ? { readAt: old.readAt } : {}), ...(old.note ? { note: old.note } : {}), ...(old.notifiedAt ? { notifiedAt: old.notifiedAt } : {}) } : item;
   };
   const items: Item[] = [];
+  /**
+   * Runs one source's lookup. If it reported a problem, the findings it gave before (for ids that
+   * start with ``prefix``) stay as they were: a source that is down is no reason to forget them and
+   * announce them again as new when it is back.
+   */
+  const guarded = async (prefix: string, lookup: () => Promise<boolean | void>) => {
+    const problemsBefore = problems.length;
+    const countBefore = items.length;
+    const ok = await lookup();
+    if (ok !== false && problems.length === problemsBefore) return;
+    const got = new Set(items.slice(countBefore).map((i) => i.id));
+    for (const [id, old] of before) if (id.startsWith(prefix) && !got.has(id)) items.push(old);
+  };
 
   const osv = registry.sources.find((s) => s.type === 'osv');
   const eol = registry.sources.find((s) => s.type === 'endoflife');
   const nvd = registry.sources.find((s) => s.type === 'nvd');
-  const releases = new Map<string, Promise<EolRelease[]>>();
+  const releases = new Map<string, Promise<{ list: EolRelease[]; failed: boolean }>>();
   let lastNvd = 0;
 
   for (const stack of stacks) {
     const components = componentsOf(stack);
     if (osv) {
-      for (const [component, records] of await queryOsv(osv, components, problems, timeoutMs)) {
-        for (const record of records) items.push(keep(osvItem(osv, stack.project, component, record, kev, now)));
-      }
+      await guarded(`${osv.id}:${stack.project}:`, async () => {
+        for (const [component, records] of await queryOsv(osv, components, problems, timeoutMs)) {
+          for (const record of records) items.push(keep(osvItem(osv, stack.project, component, record, kev, now)));
+        }
+      });
     }
     for (const component of components.filter((c) => c.product)) {
       const product = productOf(component, registry)!;
       const info = registry.products[product];
       if (eol && info && info.endoflife !== false) {
         const eolId = info?.endoflife || product;
-        if (!releases.has(eolId)) releases.set(eolId, loadEol(eol, eolId, problems, timeoutMs));
-        for (const item of eolItems(eol, stack.project, component, eolId, await releases.get(eolId)!, now)) items.push(keep(item));
+        if (!releases.has(eolId)) {
+          const count = problems.length;
+          releases.set(eolId, loadEol(eol, eolId, problems, timeoutMs).then((list) => ({ list, failed: problems.length > count })));
+        }
+        await guarded(`${eol.id}:${stack.project}:${component.name}:`, async () => {
+          const loaded = await releases.get(eolId)!;
+          for (const item of eolItems(eol, stack.project, component, eolId, loaded.list, now)) items.push(keep(item));
+          return !loaded.failed;
+        });
       }
       // An OS package's CVEs come from the OS advisories (OSV above); NVD is for what was built by hand or a panel.
       if (nvd && info?.cpe && !component.packaged && component.exact !== false) {
         for (const cpe of info.cpe) {
           if (!quick) await new Promise((r) => setTimeout(r, Math.max(0, lastNvd + NVD_SPACING_MS - Date.now())));
-          const cves = await loadNvd(nvd, cpe, component.version, problems, timeoutMs, quick);
+          await guarded(`${nvd.id}:${stack.project}:${component.name}:`, async () => {
+            const cves = await loadNvd(nvd, cpe, component.version, problems, timeoutMs, quick);
+            // null: no answer (a quick check has no copy yet): keep what the last full check found.
+            if (cves === null) return false;
+            for (const item of nvdItems(nvd, stack.project, component, cpe, cves, kev, now)) items.push(keep(item));
+          });
           if (!quick) lastNvd = Date.now();
-          for (const item of nvdItems(nvd, stack.project, component, cpe, cves, kev, now)) items.push(keep(item));
         }
       }
     }

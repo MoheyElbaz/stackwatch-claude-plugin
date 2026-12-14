@@ -17,7 +17,7 @@ export function loadData(): Data {
   }
   try {
     const data = JSON.parse(raw) as Partial<Data>;
-    return { version: 1, stacks: data.stacks ?? {}, items: data.items ?? [], lastRefresh: data.lastRefresh, problems: data.problems, settings: data.settings };
+    return { version: 1, stacks: data.stacks ?? {}, items: data.items ?? [], lastRefresh: data.lastRefresh, ...(data.lastFullRefresh ? { lastFullRefresh: data.lastFullRefresh } : {}), problems: data.problems, settings: data.settings };
   } catch (error) {
     // Refuse rather than start empty: saving over it would lose every stack and read mark.
     throw new Error(`${dataFile()} is not valid JSON (${(error as Error).message}); fix or move it`);

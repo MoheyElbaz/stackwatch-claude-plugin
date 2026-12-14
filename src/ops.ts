@@ -2,9 +2,9 @@
 import { existsSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { detect } from './detect.ts';
-import { UNTRUSTED_NOTE, actionsOf, alertIssues, atLeast, countByLevel, countIssues, issuesOf, projectRisk, renderAlerts, renderItem, sortItems, type SourceName } from './format.ts';
+import { UNTRUSTED_NOTE, actionsOf, alertIssues, atLeast, countByLevel, countIssues, projectIssues, projectRisk, renderAlerts, renderItem, sortItems, type SourceName } from './format.ts';
 import { productOf } from './match.ts';
-import { parseProbe, runProbe } from './probe.ts';
+import { TARGET, parseProbe, runProbe } from './probe.ts';
 import { loadRegistry } from './registry.ts';
 import { refresh, rematch } from './refresh.ts';
 import { LEVEL_DEFAULT, alertLevelFor, componentKey, componentsOf, loadData, projectName, updateData } from './store.ts';
@@ -13,6 +13,8 @@ import { LEVELS, type Component, type Data, type Item, type Level, type SshTarge
 /** The operations behind both the CLI and the MCP tools; each returns the text to show. */
 
 const STALE_MS = 60 * 60_000;
+/** NVD answers are cached for 12 hours: a full refresh after that brings new CVEs in. */
+const FULL_STALE_MS = 12 * 60 * 60_000;
 
 // ---- projects ---------------------------------------------------------------------------------
 
@@ -35,6 +37,7 @@ export async function initProject(path: string, options: InitOptions = {}): Prom
   const project = projectName(options.name ?? basename(root));
   const existing = loadData().stacks[project];
   const ssh = options.ssh ?? existing?.ssh;
+  if (ssh && !TARGET.test(ssh.target)) throw new Error(`"${ssh.target}" is not a user@host`);
   const exclude = options.exclude?.length ? options.exclude : (existing?.exclude ?? []);
 
   const found = detect(root, exclude);
@@ -146,6 +149,10 @@ async function probeServer(ssh: SshTarget): Promise<{ components?: Component[]; 
 
 export function addComponent(project: string, component: Omit<Component, 'source'>): string {
   const registry = loadRegistry();
+  // Without a product (or a package ecosystem) nothing could ever be matched against it.
+  if (!component.product && !component.ecosystem) {
+    throw new Error(`say which product ${component.name} is (e.g. --product php), so it can be checked. Known: ${Object.keys(registry.products).join(', ')}`);
+  }
   if (component.product && !registry.products[component.product]) {
     throw new Error(`unknown product "${component.product}". Known: ${Object.keys(registry.products).join(', ')} (add others under "products" in ~/.stackwatch/sources.json)`);
   }
@@ -220,7 +227,9 @@ function changeStacks<T>(change: (data: Data) => T): T {
 
 async function fresh(force = false): Promise<{ data: Data; problems: string[] }> {
   const data = loadData();
-  if (force || !data.lastRefresh || Date.now() - Date.parse(data.lastRefresh) > STALE_MS) {
+  // A session's quick check reads slow sources (NVD) from cache only: a full one is due when the last full one is old.
+  const fullDue = !data.lastFullRefresh || Date.now() - Date.parse(data.lastFullRefresh) > FULL_STALE_MS;
+  if (force || fullDue || !data.lastRefresh || Date.now() - Date.parse(data.lastRefresh) > STALE_MS) {
     const result = await refresh();
     return { data: loadData(), problems: result.problems };
   }
@@ -304,7 +313,8 @@ export function markRead(options: { ids?: string[]; all?: boolean; source?: stri
     const wanted = new Set(options.ids ?? []);
     const levels = levelsOf(data);
     if (options.alerts) for (const issue of alertIssues(data.items, levels)) for (const i of issue.items) wanted.add(i.id);
-    for (const issue of issuesOf(data.items)) if (issue.items.some((i) => wanted.has(i.id))) for (const i of issue.items) wanted.add(i.id);
+    // Per project: reading project A's finding never reads project B's report of the same CVE.
+    for (const issue of projectIssues(data.items)) if (issue.items.some((i) => wanted.has(i.id))) for (const i of issue.items) wanted.add(i.id);
     const at = new Date().toISOString();
     let count = 0;
     data.items = data.items.map((i) => {

@@ -127,7 +127,7 @@ test("news about an OS CVE the server's own advisories no longer list is not an 
   const finding = alert('osv:shop:kernel:ALSA-1', { kind: 'finding', source: 'osv', cves: ['CVE-2026-0002'], level: 'high', matches: [{ project: 'shop', component: 'kernel', version: kernel.version }] });
   saveData({ version: 1, stacks: { shop: { project: 'shop', updated: '', detected: [], manual: [], probed: [os, kernel] } }, items: [advisory('CVE-2026-0001'), advisory('CVE-2026-0002'), finding], lastRefresh: new Date(NOW).toISOString() });
 
-  addComponent('shop', { name: 'note', version: '1.0.0' }); // any stack change re-matches the news
+  addComponent('shop', { name: 'redis', version: '7.2.4', product: 'redis' }); // any stack change re-matches the news
   const items = new Map(loadData().items.map((i) => [i.id, i]));
   assert.deepEqual(items.get('thehackernews:CVE-2026-0001')!.matches, [], 'patched on this server');
   assert.equal(items.get('thehackernews:CVE-2026-0001')!.level, 'low');
